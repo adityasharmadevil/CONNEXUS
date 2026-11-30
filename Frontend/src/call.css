@@ -34,3 +34,5 @@
 @media (max-width: 640px) {
   .notification-settings { align-items: flex-start; flex-direction: column; }
 }
+
+.call-status { position: absolute; top: 16px; left: 50%; z-index: 5; margin: 0; padding: 10px 16px; transform: translateX(-50%); color: #fff; background: #b45309; border-radius: 999px; font-size: .9rem; box-shadow: 0 6px 20px #0005; white-space: nowrap; }
