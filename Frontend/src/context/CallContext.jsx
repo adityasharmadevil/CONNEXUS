@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { CallClient } from '../lib/CallClient.js';
-import { getToken } from '../lib/session.js';
+import { getConnectedUser, getToken } from '../lib/session.js';
 import { apiRequest } from '../lib/api.js';
 
 const CallContext = createContext(null);
@@ -102,7 +102,7 @@ export function CallProvider({ children }) {
       }
       if (!active) return;
       client = new CallClient({
-        wsUrl: signalingUrl(), token, iceServers: servers,
+        wsUrl: signalingUrl(), token, userEmail: getConnectedUser()?.email, iceServers: servers,
         onStateChange: (state) => {
           if (!active) return;
           setCallState(state); setPeer(client.peer); setCallType(client.callType);
