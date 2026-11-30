@@ -52,6 +52,11 @@ public class PushController {
         return ResponseEntity.ok(Map.of("message", "Push notifications disabled"));
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException error) {
+        return ResponseEntity.badRequest().body(Map.of("message", error.getMessage()));
+    }
+
     private static String requiredText(JsonNode node, String field) {
         String value = node.path(field).asText("").trim();
         if (value.isBlank()) throw new IllegalArgumentException("Missing subscription field: " + field);
