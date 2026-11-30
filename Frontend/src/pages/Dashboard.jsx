@@ -4,6 +4,7 @@ import { apiRequest } from '../lib/api.js';
 import { clearSession, getConnectedUser } from '../lib/session.js';
 import { useCall } from '../context/CallContext.jsx';
 import NotificationSettings from '../components/NotificationSettings.jsx';
+import PwaInstallButton from '../components/PwaInstallButton.jsx';
 
 const REFRESH_MS = 15000;
 
@@ -89,6 +90,7 @@ export default function Dashboard() {
             <button className="button button-secondary" type="button" onClick={enableSoundAlerts}>
               {soundEnabled ? 'Sound alerts enabled' : 'Enable call sounds'}
             </button>
+            <PwaInstallButton />
           </div>
           <NotificationSettings />
         </div>
