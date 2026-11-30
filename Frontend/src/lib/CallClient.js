@@ -21,6 +21,7 @@ export class CallClient {
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
     this.iceRestartAttempts = 0;
+    this.recovering = false;
     this.manualDisconnect = false;
     this.connectPromise = null;
   }
@@ -206,6 +207,7 @@ export class CallClient {
       if (state === "connected") {
         clearTimeout(this.disconnectTimer);
         this.iceRestartAttempts = 0;
+        this.recovering = false;
         this.#setState("in-call");
         this.opts.onConnectionQuality?.("connected");
       } else if (state === "disconnected") {
@@ -232,7 +234,8 @@ export class CallClient {
   }
 
   async #recoverConnection() {
-    if (!this.pc || this.state === "idle" || this.iceRestartAttempts >= MAX_ICE_RESTARTS) {
+    if (!this.pc || this.state === "idle" || this.recovering) return;
+    if (this.iceRestartAttempts >= MAX_ICE_RESTARTS) {
       if (this.state !== "idle") this.#endCall("connection-lost", true);
       return;
     }
@@ -240,22 +243,25 @@ export class CallClient {
       this.#scheduleReconnect();
       return;
     }
+    this.recovering = true;
     this.iceRestartAttempts += 1;
     try {
       this.pc.restartIce();
       await this.#sendOffer(true);
       clearTimeout(this.disconnectTimer);
       this.disconnectTimer = setTimeout(() => {
+        this.recovering = false;
         if (this.pc?.connectionState !== "connected") this.#recoverConnection();
       }, Math.min(10_000 * this.iceRestartAttempts, 25_000));
     } catch (err) {
+      this.recovering = false;
       this.#fail(err);
       this.#recoverConnection();
     }
   }
 
   #scheduleReconnect() {
-    if (this.manualDisconnect || this.reconnectTimer || this.state === "idle") return;
+    if (this.manualDisconnect || this.reconnectTimer) return;
     const delay = Math.min(1000 * (2 ** this.reconnectAttempt), 15_000) + Math.floor(Math.random() * 300);
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
@@ -285,6 +291,7 @@ export class CallClient {
     clearTimeout(this.ringTimer);
     clearTimeout(this.disconnectTimer);
     this.iceRestartAttempts = 0;
+    this.recovering = false;
     this.pc?.close();
     this.pc = null;
     this.localStream?.getTracks().forEach((track) => track.stop());
