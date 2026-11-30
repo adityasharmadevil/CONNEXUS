@@ -83,6 +83,7 @@ export function CallProvider({ children }) {
   const [cameraOff, setCameraOff] = useState(false);
   const [notice, setNotice] = useState('');
   const [connectionQuality, setConnectionQuality] = useState('connected');
+  const [soundEnabled, setSoundEnabled] = useState(false);
 
   useEffect(() => {
     const token = getToken();
@@ -144,8 +145,20 @@ export function CallProvider({ children }) {
     catch (err) { setNotice(mediaErrorText(err)); }
   }, [connected]);
 
+  const enableSoundAlerts = useCallback(async () => {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) throw new Error('This browser does not support audio alerts.');
+      audioContextRef.current = audioContextRef.current || new AudioContextClass();
+      await audioContextRef.current.resume();
+      setSoundEnabled(true);
+    } catch (err) {
+      setNotice(err.message || 'Could not enable sound alerts.');
+    }
+  }, []);
+
   const value = {
-    connected, signalingState, connectionQuality, callState, peer, callType,
+    connected, soundEnabled, enableSoundAlerts, signalingState, connectionQuality, callState, peer, callType,
     localStream, remoteStream, muted, cameraOff, notice,
     dismissNotice: () => setNotice(''), startCall,
     acceptCall: () => { stopRingtone(ringtoneRef); return clientRef.current?.acceptCall(); },
