@@ -11,8 +11,6 @@ self.addEventListener('push', (event) => {
     }
     await self.registration.showNotification(payload.title || 'Incoming call on CONNEXUS', {
       body: payload.body || 'Someone is calling you.',
-      icon: '/favicon.ico',
-      badge: '/favicon.ico',
       tag: payload.tag || 'connexus-incoming-call',
       renotify: true,
       requireInteraction: true,
