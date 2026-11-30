@@ -8,6 +8,7 @@ const MAX_ICE_RESTARTS = 3;
 export class CallClient {
   constructor(opts) {
     this.opts = opts;
+    this.localEmail = (opts.userEmail || '').trim().toLowerCase();
     this.iceServers = opts.iceServers ?? DEFAULT_ICE_SERVERS;
     this.state = "idle";
     this.ws = null;
@@ -235,6 +236,8 @@ export class CallClient {
 
   async #recoverConnection() {
     if (!this.pc || this.state === "idle" || this.recovering) return;
+    // Deterministically choose one peer to initiate ICE restarts to avoid offer glare.
+    if (this.localEmail && this.peer && this.localEmail.localeCompare(this.peer) < 0) return;
     if (this.iceRestartAttempts >= MAX_ICE_RESTARTS) {
       if (this.state !== "idle") this.#endCall("connection-lost", true);
       return;
