@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -50,6 +51,9 @@ public class SignalingHandler extends TextWebSocketHandler {
     // email -> that user's (thread-safe wrapped) session. One live connection per user.
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
     private final Map<String, ScheduledFuture<?>> offlineTimers = new ConcurrentHashMap<>();
+    private final Map<String, PendingCall> pendingCalls = new ConcurrentHashMap<>();
+
+    private record PendingCall(ObjectNode message, long expiresAtMillis) {}
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
@@ -67,6 +71,10 @@ public class SignalingHandler extends TextWebSocketHandler {
             } catch (IOException e) {
                 log.debug("Failed to close previous session for {}", email);
             }
+        }
+        PendingCall pending = pendingCalls.remove(email);
+        if (pending != null && pending.expiresAtMillis() > System.currentTimeMillis()) {
+            send(safe, pending.message());
         }
         log.info("Signaling connected: {} (online: {})", email, sessions.size());
     }
@@ -91,7 +99,26 @@ public class SignalingHandler extends TextWebSocketHandler {
             return;
         }
 
+        ObjectNode out = mapper.createObjectNode();
+        out.put("type", type);
+        out.put("from", from); // taken from the verified JWT, never from the client, so it can't be spoofed
+        if (in.has("callType")) {
+            out.put("callType", "audio".equals(in.get("callType").asText()) ? "audio" : "video");
+        }
+        if (in.has("data")) out.set("data", in.get("data"));
+
         WebSocketSession target = sessions.get(to);
+        if ("call-request".equals(type)) {
+            String callType = "audio".equals(in.path("callType").asText()) ? "audio" : "video";
+            pushNotificationService.incomingCall(to, from, callType);
+            if (target == null || !target.isOpen()) {
+                pendingCalls.put(to, new PendingCall(out, System.currentTimeMillis() + 30_000));
+                return; // keep caller ringing; deliver invite when recipient reconnects
+            }
+        } else if ("hang-up".equals(type) || "call-reject".equals(type)) {
+            pendingCalls.remove(to);
+        }
+
         if (target == null || !target.isOpen()) {
             ObjectNode unavailable = mapper.createObjectNode();
             unavailable.put("type", "peer-unavailable");
@@ -99,21 +126,7 @@ public class SignalingHandler extends TextWebSocketHandler {
             send(senderSession(session), unavailable);
             return;
         }
-
-        ObjectNode out = mapper.createObjectNode();
-        out.put("type", type);
-        out.put("from", from); // taken from the verified JWT, never from the client, so it can't be spoofed
-        if (in.has("callType")) {
-            out.put("callType", "audio".equals(in.get("callType").asText()) ? "audio" : "video");
-        }
-        if (in.has("data")) {
-            out.set("data", in.get("data"));
-        }
         send(target, out);
-        if ("call-request".equals(type)) {
-            String callType = in.path("callType").asText("video");
-            pushNotificationService.incomingCall(to, from, "audio".equals(callType) ? "audio" : "video");
-        }
     }
 
     @Override
