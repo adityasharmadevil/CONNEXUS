@@ -1,10 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { registerPushNotifications, disablePushNotifications } from '../lib/pushNotifications.js';
 
 export default function NotificationSettings() {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    let mounted = true;
+    navigator.serviceWorker?.getRegistration('/').then((registration) =>
+      registration?.pushManager.getSubscription()
+    ).then((subscription) => { if (mounted) setEnabled(Boolean(subscription)); }).catch(() => {});
+    return () => { mounted = false; };
+  }, []);
 
   async function toggleNotifications() {
     setBusy(true);
