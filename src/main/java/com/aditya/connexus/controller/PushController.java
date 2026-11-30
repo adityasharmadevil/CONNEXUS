@@ -34,8 +34,8 @@ public class PushController {
         String p256dh = requiredText(body.path("keys"), "p256dh");
         String auth = requiredText(body.path("keys"), "auth");
         URI uri = URI.create(endpoint);
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
-            return ResponseEntity.badRequest().body(Map.of("message", "Subscription endpoint must be HTTPS"));
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || !isTrustedPushHost(uri.getHost())) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Subscription endpoint must use a supported browser push provider"));
         }
         if (endpoint.length() > 2048 || p256dh.length() > 512 || auth.length() > 512) {
             return ResponseEntity.badRequest().body(Map.of("message", "Subscription data is too large"));
@@ -50,6 +50,18 @@ public class PushController {
         String endpoint = requiredText(body, "endpoint");
         pushService.removeSubscription(jwt.getSubject(), endpoint);
         return ResponseEntity.ok(Map.of("message", "Push notifications disabled"));
+    }
+
+    private static boolean isTrustedPushHost(String host) {
+        String value = host.toLowerCase(java.util.Locale.ROOT);
+        return value.equals("fcm.googleapis.com")
+                || value.endsWith(".push.services.mozilla.com")
+                || value.equals("push.services.mozilla.com")
+                || value.endsWith(".push.apple.com")
+                || value.equals("push.apple.com")
+                || value.endsWith(".notify.windows.com")
+                || value.equals("notify.windows.com")
+                || value.equals("push.samsung.com");
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
