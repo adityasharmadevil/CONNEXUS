@@ -4,7 +4,7 @@ This change adds ICE restart and signaling reconnect handling, WebSocket-based p
 
 ## 1. Configure Coturn (TURN)
 
-STUN alone cannot establish peer-to-peer media on every NAT/firewall. Deploy Coturn on a public host with a DNS record such as `turn.example.com`.
+STUN alone cannot establish peer-to-peer media on every NAT/firewall. If you already have a TURN provider/server, keep it and set its URL and credentials in the backend configuration below. The Coturn setup example is only for a self-hosted TURN server.
 
 Example `/etc/turnserver.conf` (adapt the public IP, domain, TLS paths, and ports to your server):
 
@@ -38,6 +38,9 @@ Backend environment:
 TURN_URLS='turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp,turns:turn.example.com:5349?transport=tcp'
 TURN_SHARED_SECRET='same-long-secret-as-coturn'
 TURN_CREDENTIAL_TTL_SECONDS=3600
+# For providers that give fixed credentials instead of a shared secret:
+# TURN_USERNAME='provider-issued-username'
+# TURN_CREDENTIAL='provider-issued-password'
 ```
 
 The frontend obtains the short-lived ICE server configuration from authenticated `GET /api/v1/ice-servers`.
@@ -88,3 +91,14 @@ Successful login starts in `INACTIVE`. The authenticated signaling WebSocket set
 - Login, close the browser without logging out, and confirm the status becomes inactive after the grace period.
 - Enable notifications, background the browser, send a call request, and confirm the notification opens the app.
 - Confirm no VAPID private key or TURN shared secret appears in the frontend build, Git history, logs, or browser devtools.
+
+## 6. Install and run CONNEXUS as a PWA
+
+The frontend includes `/manifest.webmanifest`, app icons, standalone display metadata, and a service worker that caches the app shell. On a supported browser, users can select **Install CONNEXUS** from the dashboard or use the browser's install menu. On iOS/iPadOS, open CONNEXUS in Safari and use **Share → Add to Home Screen**.
+
+For production:
+- Serve the frontend over HTTPS from the same origin as the service worker, or configure the frontend and API origins explicitly.
+- Keep `/sw.js` at the site root so it controls `/dashboard`.
+- Do not cache `/api/*` or `/ws/*`; the service worker intentionally bypasses authenticated API and signaling traffic.
+- Users must allow notifications and click **Enable notifications** while logged in; the subscription is tied to their authenticated account.
+- Push alerts can notify the installed PWA while it is backgrounded/closed, but browsers/OSs may delay or suppress notifications under power-saving or permission policies. A notification click opens the dashboard; it does not automatically answer a call.
