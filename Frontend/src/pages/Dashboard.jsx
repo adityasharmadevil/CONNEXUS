@@ -5,6 +5,7 @@ import { clearSession, getConnectedUser } from '../lib/session.js';
 import { useCall } from '../context/CallContext.jsx';
 import NotificationSettings from '../components/NotificationSettings.jsx';
 import PwaInstallButton from '../components/PwaInstallButton.jsx';
+import { disablePushNotifications } from '../lib/pushNotifications.js';
 
 const REFRESH_MS = 15000;
 
@@ -37,6 +38,11 @@ export default function Dashboard() {
   }, [loadUsers]);
 
   async function handleLogout() {
+    try {
+      await disablePushNotifications();
+    } catch (err) {
+      console.warn('Could not unregister this browser push subscription:', err);
+    }
     try {
       await apiRequest('/api/v1/users/logout', { method: 'POST' });
     } catch (err) {
