@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { CallClient } from '../lib/CallClient.js';
 import { getToken } from '../lib/session.js';
+import { apiRequest } from '../lib/api.js';
 
 const CallContext = createContext(null);
 export function useCall() {
@@ -89,36 +90,49 @@ export function CallProvider({ children }) {
     const token = getToken();
     if (!token) return undefined;
     let active = true;
-    const client = new CallClient({
-      wsUrl: signalingUrl(), token, iceServers: iceServers(),
-      onStateChange: (state) => {
-        if (!active) return;
-        setCallState(state); setPeer(client.peer); setCallType(client.callType);
-      },
-      onIncomingCall: () => startRingtone(audioContextRef, ringtoneRef),
-      onSignalingState: (state) => {
-        if (!active) return;
-        setSignalingState(state); setConnected(state === 'connected');
-      },
-      onConnectionQuality: (state) => active && setConnectionQuality(state),
-      onLocalStream: (stream) => active && setLocalStream(stream),
-      onRemoteStream: (stream) => active && setRemoteStream(stream),
-      onCallEnded: (reason) => {
-        if (!active) return;
-        stopRingtone(ringtoneRef);
-        setLocalStream(null); setRemoteStream(null); setMuted(false); setCameraOff(false);
-        setConnectionQuality('connected');
-        setNotice(END_REASONS[reason] ?? 'Call ended');
-      },
-      onError: (err) => active && setNotice(mediaErrorText(err)),
-    });
-    clientRef.current = client;
-    client.connect().then(() => active && setConnected(true))
-      .catch(() => active && setNotice('Could not connect to the call server'));
+    let client = null;
+    async function initialize() {
+      let servers;
+      try {
+        const response = await apiRequest('/api/v1/ice-servers');
+        servers = response?.iceServers;
+      } catch (error) {
+        console.warn('Could not load TURN configuration; falling back to STUN:', error);
+        servers = iceServers();
+      }
+      if (!active) return;
+      client = new CallClient({
+        wsUrl: signalingUrl(), token, iceServers: servers,
+        onStateChange: (state) => {
+          if (!active) return;
+          setCallState(state); setPeer(client.peer); setCallType(client.callType);
+        },
+        onIncomingCall: () => startRingtone(audioContextRef, ringtoneRef),
+        onSignalingState: (state) => {
+          if (!active) return;
+          setSignalingState(state); setConnected(state === 'connected');
+        },
+        onConnectionQuality: (state) => active && setConnectionQuality(state),
+        onLocalStream: (stream) => active && setLocalStream(stream),
+        onRemoteStream: (stream) => active && setRemoteStream(stream),
+        onCallEnded: (reason) => {
+          if (!active) return;
+          stopRingtone(ringtoneRef);
+          setLocalStream(null); setRemoteStream(null); setMuted(false); setCameraOff(false);
+          setConnectionQuality('connected');
+          setNotice(END_REASONS[reason] ?? 'Call ended');
+        },
+        onError: (err) => active && setNotice(mediaErrorText(err)),
+      });
+      clientRef.current = client;
+      client.connect().then(() => active && setConnected(true))
+        .catch(() => active && setNotice('Could not connect to the call server'));
+    }
+    initialize().catch((error) => active && setNotice(mediaErrorText(error)));
     return () => {
       active = false;
       stopRingtone(ringtoneRef);
-      client.disconnect();
+      client?.disconnect();
       clientRef.current = null;
       setConnected(false);
       audioContextRef.current?.close().catch(() => {});
