@@ -11,7 +11,7 @@ function MediaView({ stream, muted = false, className }) {
 
 export default function CallOverlay() {
   const {
-    callState, peer, callType, localStream, remoteStream, muted, cameraOff, notice,
+    callState, peer, callType, localStream, remoteStream, muted, cameraOff, notice, connectionQuality,
     acceptCall, rejectCall, hangUp, toggleMute, toggleCamera, dismissNotice,
   } = useCall();
 
@@ -62,7 +62,7 @@ export default function CallOverlay() {
               <div className="call-audio-placeholder">
                 <div className="avatar">{initial}</div>
                 <h2>{peer}</h2>
-                <p className="muted">{callState === 'in-call' ? 'Audio call' : 'Connecting…'}</p>
+                <p className="muted">{connectionQuality === 'reconnecting' ? 'Network unstable — trying to reconnect…' : callState === 'in-call' ? 'Audio call' : 'Connecting…'}</p>
               </div>
             )}
             {isVideo && <MediaView stream={localStream} muted className="call-local" />}
