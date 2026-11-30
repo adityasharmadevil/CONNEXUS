@@ -114,8 +114,8 @@ public class SignalingHandler extends TextWebSocketHandler {
                 PendingCall pending = new PendingCall(out, now + 30_000);
                 PendingCall existing = pendingCalls.putIfAbsent(to, pending);
                 if (existing != null && existing.expiresAtMillis() <= now) {
-                    pendingCalls.replace(to, existing, pending);
-                    existing = pending;
+                    boolean replaced = pendingCalls.replace(to, existing, pending);
+                    existing = replaced ? null : pendingCalls.get(to);
                 }
                 if (existing != null && existing.expiresAtMillis() > now) {
                     ObjectNode busy = mapper.createObjectNode();
