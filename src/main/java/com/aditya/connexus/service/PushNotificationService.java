@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import nl.martijndwars.webpush.Notification;
 import nl.martijndwars.webpush.PushService;
+import nl.martijndwars.webpush.Urgency;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -73,7 +74,7 @@ public class PushNotificationService {
             for (PushSubscription target : targets) {
                 try {
                     Notification notification = new Notification(
-                            target.getEndpoint(), target.getP256dh(), target.getAuth(), payload, 60);
+                            target.getEndpoint(), target.getP256dh(), target.getAuth(), payload, Urgency.NORMAL);
                     var response = service.send(notification);
                     int status = response.getStatusLine().getStatusCode();
                     if (status == 404 || status == 410) {
