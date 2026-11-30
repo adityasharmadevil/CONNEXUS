@@ -5,6 +5,7 @@ import com.aditya.connexus.dto.UserDtos.LoginRequest;
 import com.aditya.connexus.dto.UserDtos.RegisterRequest;
 import com.aditya.connexus.dto.UserDtos.UserResponse;
 import com.aditya.connexus.service.UserService;
+import com.aditya.connexus.websocket.SignalingHandler;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,7 @@ import java.util.Map;
 public class UserController {
 
     private final UserService userService;
+    private final SignalingHandler signalingHandler;
 
     @PostMapping("/register")
     public ResponseEntity<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
@@ -45,6 +47,7 @@ public class UserController {
     @PostMapping("/logout")
     public ResponseEntity<Map<String, String>> logout(@AuthenticationPrincipal Jwt jwt) {
         userService.logout(jwt.getSubject());
+        signalingHandler.disconnectUser(jwt.getSubject());
         return ResponseEntity.ok(Map.of("message", "Logged out successfully"));
     }
 

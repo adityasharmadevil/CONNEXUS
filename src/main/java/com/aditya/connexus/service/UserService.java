@@ -50,7 +50,7 @@ public class UserService {
                 .filter(u -> passwordEncoder.matches(request.password(), u.getPassword()))
                 .orElseThrow(InvalidCredentialsException::new);
 
-        user.setStatus(STATUS_ACTIVE); // managed entity: flushed on commit, no explicit save needed
+        user.setStatus(STATUS_INACTIVE); // presence becomes ACTIVE only after the authenticated signaling socket connects
 
         return new AuthResponse(
                 jwtService.generateToken(user),

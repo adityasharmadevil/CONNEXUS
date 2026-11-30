@@ -1,25 +1,14 @@
-// Framework-agnostic WebRTC client. Works with the Spring signaling server at /ws/signaling.
-//
-// Flow:  caller call-request -> callee call-accept -> caller offer -> callee answer -> both ice-candidate
-// States: idle | calling | ringing | connecting | in-call
-
-// Add a TURN server for production; STUN alone fails behind some NATs/firewalls:
-// { urls: "turn:turn.example.com:3478", username: "...", credential: "..." }
+// Framework-agnostic WebRTC client with transient-disconnect and signaling recovery.
+// TURN servers are injected from VITE_ICE_SERVERS; never commit TURN credentials.
 const DEFAULT_ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
 const RING_TIMEOUT_MS = 30_000;
-const DISCONNECT_GRACE_MS = 8_000;
+const DISCONNECT_GRACE_MS = 25_000;
+const MAX_ICE_RESTARTS = 3;
 
 export class CallClient {
-  /**
-   * @param {object} opts
-   * @param {string} opts.wsUrl   e.g. "ws://localhost:8080/ws/signaling"
-   * @param {string} opts.token   JWT access token from /login
-   * @param {RTCIceServer[]} [opts.iceServers]
-   * Callbacks (all optional): onStateChange(state), onIncomingCall({from, callType}),
-   * onLocalStream(stream), onRemoteStream(stream), onCallEnded(reason), onError(error), onDisconnected()
-   */
   constructor(opts) {
     this.opts = opts;
+    this.localEmail = (opts.userEmail || '').trim().toLowerCase();
     this.iceServers = opts.iceServers ?? DEFAULT_ICE_SERVERS;
     this.state = "idle";
     this.ws = null;
@@ -30,40 +19,70 @@ export class CallClient {
     this.pendingCandidates = [];
     this.ringTimer = null;
     this.disconnectTimer = null;
+    this.reconnectTimer = null;
+    this.reconnectAttempt = 0;
+    this.iceRestartAttempts = 0;
+    this.recovering = false;
+    this.manualDisconnect = false;
+    this.connectPromise = null;
   }
 
   connect() {
-    return new Promise((resolve, reject) => {
+    if (this.connectPromise) return this.connectPromise;
+    this.manualDisconnect = false;
+    this.connectPromise = new Promise((resolve, reject) => {
       const url = `${this.opts.wsUrl}?token=${encodeURIComponent(this.opts.token)}`;
-      this.ws = new WebSocket(url);
-      this.ws.onopen = () => resolve();
-      this.ws.onerror = () => reject(new Error("Could not connect to signaling server"));
-      this.ws.onmessage = (event) => {
-        let msg;
-        try {
-          msg = JSON.parse(event.data);
-        } catch {
-          return;
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      let settled = false;
+      ws.onopen = () => {
+        this.reconnectAttempt = 0;
+        settled = true;
+        this.connectPromise = null;
+        this.opts.onSignalingState?.("connected");
+        resolve();
+      };
+      ws.onerror = () => {
+        this.opts.onSignalingState?.("error");
+        if (!settled) {
+          settled = true;
+          this.connectPromise = null;
+          reject(new Error("Could not connect to signaling server"));
         }
+      };
+      ws.onmessage = (event) => {
+        let msg;
+        try { msg = JSON.parse(event.data); } catch { return; }
         this.#handleMessage(msg).catch((err) => this.#fail(err));
       };
-      this.ws.onclose = () => {
-        this.#endCall("signaling-closed");
+      ws.onclose = () => {
+        if (this.ws === ws) this.ws = null;
+        this.connectPromise = null;
+        this.opts.onSignalingState?.("disconnected");
+        if (!settled) {
+          settled = true;
+          reject(new Error("Signaling connection closed"));
+        }
+        if (!this.manualDisconnect) this.#scheduleReconnect();
         this.opts.onDisconnected?.();
       };
     });
+    return this.connectPromise;
   }
 
   disconnect() {
+    this.manualDisconnect = true;
+    clearTimeout(this.reconnectTimer);
     this.#endCall("hang-up", true);
-    this.ws?.close();
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close(1000, "User logout");
   }
-
-  // ---- public call controls ----
 
   async startCall(to, callType = "video") {
     if (this.state !== "idle") throw new Error("Already in a call");
-    await this.#getMedia(callType); // throws if permission is denied; state stays idle
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error("Signaling server is offline");
+    await this.#getMedia(callType);
     this.peer = to.trim().toLowerCase();
     this.callType = callType;
     this.#setState("calling");
@@ -96,7 +115,6 @@ export class CallClient {
     this.#endCall("hang-up", true);
   }
 
-  /** @returns {boolean} true if now muted */
   toggleMute() {
     const track = this.localStream?.getAudioTracks()[0];
     if (!track) return false;
@@ -104,7 +122,6 @@ export class CallClient {
     return !track.enabled;
   }
 
-  /** @returns {boolean} true if camera is now off */
   toggleCamera() {
     const track = this.localStream?.getVideoTracks()[0];
     if (!track) return false;
@@ -112,34 +129,27 @@ export class CallClient {
     return !track.enabled;
   }
 
-  // ---- signaling ----
-
   async #handleMessage(msg) {
     const { type, from, data } = msg;
-
     switch (type) {
-      case "call-request": {
+      case "call-request":
         if (this.state !== "idle") {
           this.#send({ type: "call-reject", to: from, data: { reason: "busy" } });
           return;
         }
         this.peer = from;
-        this.callType = msg.callType ?? "video";
+        this.callType = msg.callType === "audio" ? "audio" : "video";
         this.#setState("ringing");
         this.opts.onIncomingCall?.({ from, callType: this.callType });
         return;
-      }
-      case "call-accept": {
+      case "call-accept":
         if (from !== this.peer || this.state !== "calling") return;
         clearTimeout(this.ringTimer);
         this.#setState("connecting");
         this.#createPeerConnection();
-        const offer = await this.pc.createOffer();
-        await this.pc.setLocalDescription(offer);
-        this.#send({ type: "offer", to: this.peer, data: this.pc.localDescription });
+        await this.#sendOffer(false);
         return;
-      }
-      case "offer": {
+      case "offer":
         if (from !== this.peer || !this.pc) return;
         await this.pc.setRemoteDescription(data);
         await this.#flushCandidates();
@@ -147,48 +157,35 @@ export class CallClient {
         await this.pc.setLocalDescription(answer);
         this.#send({ type: "answer", to: this.peer, data: this.pc.localDescription });
         return;
-      }
-      case "answer": {
+      case "answer":
         if (from !== this.peer || !this.pc) return;
         await this.pc.setRemoteDescription(data);
         await this.#flushCandidates();
         return;
-      }
-      case "ice-candidate": {
+      case "ice-candidate":
         if (from !== this.peer) return;
         if (this.pc?.remoteDescription) await this.pc.addIceCandidate(data);
-        else this.pendingCandidates.push(data); // arrived before the offer/answer was applied
+        else this.pendingCandidates.push(data);
         return;
-      }
-      case "call-reject": {
-        if (from !== this.peer) return;
-        this.#endCall(data?.reason === "busy" ? "busy" : "rejected");
+      case "call-reject":
+        if (from === this.peer) this.#endCall(data?.reason === "busy" ? "busy" : "rejected");
         return;
-      }
-      case "hang-up": {
-        if (from !== this.peer) return;
-        this.#endCall("hang-up");
+      case "hang-up":
+        if (from === this.peer) this.#endCall("hang-up");
         return;
-      }
-      case "peer-unavailable": {
-        if (from !== this.peer) return;
-        this.#endCall("unavailable");
+      case "peer-unavailable":
+        if (from === this.peer) this.#endCall("unavailable");
         return;
-      }
-      case "error": {
+      case "error":
         this.opts.onError?.(new Error(msg.message ?? "Signaling error"));
         return;
-      }
-      default:
-        return;
+      default: return;
     }
   }
 
   #send(msg) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }
-
-  // ---- WebRTC ----
 
   async #getMedia(callType) {
     this.localStream = await navigator.mediaDevices.getUserMedia({
@@ -199,36 +196,92 @@ export class CallClient {
   }
 
   #createPeerConnection() {
-    this.pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    this.localStream.getTracks().forEach((track) => this.pc.addTrack(track, this.localStream));
-
+    if (this.pc) this.pc.close();
+    this.pc = new RTCPeerConnection({ iceServers: this.iceServers, iceCandidatePoolSize: 2 });
+    this.localStream?.getTracks().forEach((track) => this.pc.addTrack(track, this.localStream));
     this.pc.onicecandidate = (event) => {
       if (event.candidate) this.#send({ type: "ice-candidate", to: this.peer, data: event.candidate });
     };
     this.pc.ontrack = (event) => this.opts.onRemoteStream?.(event.streams[0]);
     this.pc.onconnectionstatechange = () => {
-      const s = this.pc?.connectionState;
-      if (s === "connected") {
+      const state = this.pc?.connectionState;
+      if (state === "connected") {
         clearTimeout(this.disconnectTimer);
+        this.iceRestartAttempts = 0;
+        this.recovering = false;
         this.#setState("in-call");
-      } else if (s === "disconnected") {
-        // often transient (network switch); give it a few seconds to recover
+        this.opts.onConnectionQuality?.("connected");
+      } else if (state === "disconnected") {
+        this.opts.onConnectionQuality?.("reconnecting");
+        clearTimeout(this.disconnectTimer);
         this.disconnectTimer = setTimeout(() => {
-          if (this.pc?.connectionState !== "connected") this.#endCall("connection-lost", true);
+          if (this.pc?.connectionState === "disconnected") this.#recoverConnection();
         }, DISCONNECT_GRACE_MS);
-      } else if (s === "failed") {
-        this.#endCall("failed", true);
+      } else if (state === "failed") {
+        this.opts.onConnectionQuality?.("reconnecting");
+        this.#recoverConnection();
       }
     };
+    this.pc.oniceconnectionstatechange = () => {
+      if (this.pc?.iceConnectionState === "failed") this.#recoverConnection();
+    };
+  }
+
+  async #sendOffer(iceRestart) {
+    if (!this.pc || this.ws?.readyState !== WebSocket.OPEN) return;
+    const offer = await this.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+    await this.pc.setLocalDescription(offer);
+    this.#send({ type: "offer", to: this.peer, data: this.pc.localDescription });
+  }
+
+  async #recoverConnection() {
+    if (!this.pc || this.state === "idle" || this.recovering) return;
+    // Deterministically choose one peer to initiate ICE restarts to avoid offer glare.
+    if (this.localEmail && this.peer && this.localEmail.localeCompare(this.peer) < 0) return;
+    if (this.iceRestartAttempts >= MAX_ICE_RESTARTS) {
+      if (this.state !== "idle") this.#endCall("connection-lost", true);
+      return;
+    }
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      this.#scheduleReconnect();
+      return;
+    }
+    this.recovering = true;
+    this.iceRestartAttempts += 1;
+    try {
+      this.pc.restartIce();
+      await this.#sendOffer(true);
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = setTimeout(() => {
+        this.recovering = false;
+        if (this.pc?.connectionState !== "connected") this.#recoverConnection();
+      }, Math.min(10_000 * this.iceRestartAttempts, 25_000));
+    } catch (err) {
+      this.recovering = false;
+      this.#fail(err);
+      this.#recoverConnection();
+    }
+  }
+
+  #scheduleReconnect() {
+    if (this.manualDisconnect || this.reconnectTimer) return;
+    const delay = Math.min(1000 * (2 ** this.reconnectAttempt), 15_000) + Math.floor(Math.random() * 300);
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect().then(() => {
+        if (this.pc && this.state !== "idle") this.#recoverConnection();
+      }).catch(() => this.#scheduleReconnect());
+    }, delay);
   }
 
   async #flushCandidates() {
     const queued = this.pendingCandidates;
     this.pendingCandidates = [];
-    for (const candidate of queued) await this.pc.addIceCandidate(candidate);
+    for (const candidate of queued) {
+      try { await this.pc.addIceCandidate(candidate); } catch (err) { this.#fail(err); }
+    }
   }
-
-  // ---- lifecycle ----
 
   #endCall(reason, notifyPeer = false) {
     if (this.state === "idle") return;
@@ -240,13 +293,10 @@ export class CallClient {
   #cleanup() {
     clearTimeout(this.ringTimer);
     clearTimeout(this.disconnectTimer);
-    if (this.pc) {
-      this.pc.onicecandidate = null;
-      this.pc.ontrack = null;
-      this.pc.onconnectionstatechange = null;
-      this.pc.close();
-      this.pc = null;
-    }
+    this.iceRestartAttempts = 0;
+    this.recovering = false;
+    this.pc?.close();
+    this.pc = null;
     this.localStream?.getTracks().forEach((track) => track.stop());
     this.localStream = null;
     this.peer = null;

@@ -3,13 +3,16 @@ import { useNavigate } from 'react-router-dom';
 import { apiRequest } from '../lib/api.js';
 import { clearSession, getConnectedUser } from '../lib/session.js';
 import { useCall } from '../context/CallContext.jsx';
+import NotificationSettings from '../components/NotificationSettings.jsx';
+import PwaInstallButton from '../components/PwaInstallButton.jsx';
+import { disablePushNotifications } from '../lib/pushNotifications.js';
 
 const REFRESH_MS = 15000;
 
 export default function Dashboard() {
   const navigate = useNavigate();
   const user = getConnectedUser();
-  const { connected, callState, startCall } = useCall();
+  const { connected, callState, startCall, soundEnabled, enableSoundAlerts, signalingState } = useCall();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -35,6 +38,11 @@ export default function Dashboard() {
   }, [loadUsers]);
 
   async function handleLogout() {
+    try {
+      await disablePushNotifications();
+    } catch (err) {
+      console.warn('Could not unregister this browser push subscription:', err);
+    }
     try {
       await apiRequest('/api/v1/users/logout', { method: 'POST' });
     } catch (err) {
@@ -82,8 +90,15 @@ export default function Dashboard() {
           <h1>Call anyone, face to face.</h1>
           <p className="muted">
             Pick someone who is online below, or call an email address directly.
-            {!connected && ' Connecting to the call server…'}
+            {!connected && ` Signaling: ${signalingState} — reconnecting…`}
           </p>
+          <div className="user-actions">
+            <button className="button button-secondary" type="button" onClick={enableSoundAlerts}>
+              {soundEnabled ? 'Sound alerts enabled' : 'Enable call sounds'}
+            </button>
+            <PwaInstallButton />
+          </div>
+          <NotificationSettings />
         </div>
 
         <div className="meeting-grid">

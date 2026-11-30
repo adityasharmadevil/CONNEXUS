@@ -28,3 +28,14 @@
   .user-actions { width: 100%; margin-left: 54px; }
   .call-local { bottom: 120px; }
 }
+.notification-settings { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 18px 0; }
+.notification-settings h2 { margin: 0 0 6px; font-size: 1.05rem; }
+.notification-settings .muted { margin: 4px 0; }
+@media (max-width: 640px) {
+  .notification-settings { align-items: flex-start; flex-direction: column; }
+}
+
+.call-status { position: absolute; top: 16px; left: 50%; z-index: 5; margin: 0; padding: 10px 16px; transform: translateX(-50%); color: #fff; background: #b45309; border-radius: 999px; font-size: .9rem; box-shadow: 0 6px 20px #0005; white-space: nowrap; }
+
+.pwa-install { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.pwa-install .muted { margin: 0; max-width: 280px; font-size: .85rem; }
