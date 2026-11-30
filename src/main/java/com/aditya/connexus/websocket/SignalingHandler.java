@@ -19,7 +19,6 @@ import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -110,11 +109,26 @@ public class SignalingHandler extends TextWebSocketHandler {
         WebSocketSession target = sessions.get(to);
         if ("call-request".equals(type)) {
             String callType = "audio".equals(in.path("callType").asText()) ? "audio" : "video";
-            pushNotificationService.incomingCall(to, from, callType);
             if (target == null || !target.isOpen()) {
-                pendingCalls.put(to, new PendingCall(out, System.currentTimeMillis() + 30_000));
+                long now = System.currentTimeMillis();
+                PendingCall pending = new PendingCall(out, now + 30_000);
+                PendingCall existing = pendingCalls.putIfAbsent(to, pending);
+                if (existing != null && existing.expiresAtMillis() <= now) {
+                    pendingCalls.replace(to, existing, pending);
+                    existing = pending;
+                }
+                if (existing != null && existing.expiresAtMillis() > now) {
+                    ObjectNode busy = mapper.createObjectNode();
+                    busy.put("type", "call-reject");
+                    busy.put("from", to);
+                    busy.putObject("data").put("reason", "busy");
+                    send(senderSession(session), busy);
+                    return;
+                }
+                pushNotificationService.incomingCall(to, from, callType);
                 return; // keep caller ringing; deliver invite when recipient reconnects
             }
+            pushNotificationService.incomingCall(to, from, callType);
         } else if ("hang-up".equals(type) || "call-reject".equals(type)) {
             pendingCalls.remove(to);
         }
