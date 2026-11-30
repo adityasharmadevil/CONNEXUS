@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.aditya.connexus.repository.UserRepository;
+import com.aditya.connexus.service.PushNotificationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -18,6 +20,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * WebRTC signaling relay. The server never touches media: it only forwards call-setup messages
@@ -32,15 +38,25 @@ public class SignalingHandler extends TextWebSocketHandler {
             "call-request", "call-accept", "call-reject", "offer", "answer", "ice-candidate", "hang-up");
     private static final int SEND_TIME_LIMIT_MS = 10_000;
     private static final int BUFFER_SIZE_LIMIT = 256 * 1024;
+    private static final long PRESENCE_GRACE_SECONDS = 25;
+    private static final ScheduledExecutorService PRESENCE_EXECUTOR = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "connexus-presence-timeouts"); t.setDaemon(true); return t;
+    });
 
     private final ObjectMapper mapper;
+    private final UserRepository userRepository;
+    private final PushNotificationService pushNotificationService;
 
     // email -> that user's (thread-safe wrapped) session. One live connection per user.
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
+    private final Map<String, ScheduledFuture<?>> offlineTimers = new ConcurrentHashMap<>();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         String email = emailOf(session);
+        ScheduledFuture<?> pendingOffline = offlineTimers.remove(email);
+        if (pendingOffline != null) pendingOffline.cancel(false);
+        userRepository.findByEmail(email).ifPresent(user -> { user.setStatus("ACTIVE"); userRepository.save(user); });
         WebSocketSession safe = new ConcurrentWebSocketSessionDecorator(
                 session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
 
@@ -94,14 +110,37 @@ public class SignalingHandler extends TextWebSocketHandler {
             out.set("data", in.get("data"));
         }
         send(target, out);
+        if ("call-request".equals(type)) {
+            String callType = in.path("callType").asText("video");
+            pushNotificationService.incomingCall(to, from, "audio".equals(callType) ? "audio" : "video");
+        }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String email = emailOf(session);
         // Only remove the entry if it still belongs to this session (it may have been replaced)
-        sessions.computeIfPresent(email, (k, current) -> current.getId().equals(session.getId()) ? null : current);
+        boolean removed = sessions.computeIfPresent(email,
+                (k, current) -> current.getId().equals(session.getId()) ? null : current) == null;
+        if (removed) {
+            ScheduledFuture<?> timer = PRESENCE_EXECUTOR.schedule(() -> {
+                if (!sessions.containsKey(email)) {
+                    userRepository.findByEmail(email).ifPresent(user -> { user.setStatus("INACTIVE"); userRepository.save(user); });
+                }
+                offlineTimers.remove(email);
+            }, PRESENCE_GRACE_SECONDS, TimeUnit.SECONDS);
+            ScheduledFuture<?> previous = offlineTimers.put(email, timer);
+            if (previous != null) previous.cancel(false);
+        }
         log.info("Signaling disconnected: {} (online: {})", email, sessions.size());
+    }
+
+    public void disconnectUser(String email) {
+        WebSocketSession current = sessions.get(email);
+        if (current != null) {
+            try { current.close(CloseStatus.NORMAL.withReason("Logged out")); }
+            catch (IOException e) { log.debug("Could not close signaling session for {}", email); }
+        }
     }
 
     @Override
