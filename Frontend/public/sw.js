@@ -64,7 +64,7 @@ self.addEventListener('push', (event) => {
 
   event.waitUntil(self.registration.showNotification(payload.title || 'Incoming call on CONNEXUS', {
     body: payload.body || 'Someone is calling you.',
-    tag: payload.tag || 'connexus-incoming-call',
+    icon: '/icons/icon-192.svg',\n    badge: '/icons/icon-192.svg',\n    tag: payload.tag || 'connexus-incoming-call',
     renotify: true,
     requireInteraction: true,
     vibrate: [250, 150, 250, 150, 500],
