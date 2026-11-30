@@ -57,6 +57,7 @@ export default function CallOverlay() {
       {(callState === 'connecting' || callState === 'in-call') && (
         <div className="call-overlay" role="dialog" aria-label="Call in progress">
           <div className="call-stage">
+            {connectionQuality === 'reconnecting' && <p className="call-status" role="status">Network unstable — reconnecting…</p>}
             <MediaView stream={remoteStream} className="call-remote" />
             {(!isVideo || !remoteStream) && (
               <div className="call-audio-placeholder">
